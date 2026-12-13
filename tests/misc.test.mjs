@@ -105,3 +105,50 @@ test('risques: SIS via /ssp/conclusions_sis met latlon (lon,lat) en rayon', asyn
   assert.equal(r.pollution.sites[0].id_sis, '34SIS1');
   assert.ok(!urls.some((u) => /\/api\/v1\/sis\?/.test(u)));
 });
+
+import { gasparInsee, risicoSamenvatting } from '../lib/risques-core.js';
+
+test('risques: arrondissementen vragen GASPAR voor de moedergemeente', async () => {
+  assert.equal(gasparInsee('75102'), '75056');
+  assert.equal(gasparInsee('69383'), '69123');
+  assert.equal(gasparInsee('13203'), '13055');
+  assert.equal(gasparInsee('34172'), '34172');
+  const urls = [];
+  const f = async (url) => { urls.push(url); return new Response(JSON.stringify({ data: [] }), { status: 200 }); };
+  await fetchRisques({ lat: 48.865, lon: 2.343, insee: '75102', fetchImpl: f });
+  assert.ok(urls.some((u) => u.includes('/gaspar/risques?code_insee=75056')), urls.join('\n'));
+  assert.ok(urls.some((u) => u.includes('/gaspar/catnat?code_insee=75056')));
+});
+
+test('risques: samenvatting telt hetzelfde als de details; GASPAR zonder antwoord is nooit 0', async () => {
+  const gaspar = { data: [{ code_insee: '34172', risques_detail: [
+    { num_risque: '11', libelle_risque_long: 'Inondation' },
+    { num_risque: '113', libelle_risque_long: 'Par une crue torrentielle' },
+    { num_risque: '12', libelle_risque_long: 'Mouvement de terrain' },
+    { num_risque: '127', libelle_risque_long: 'Tassements différentiels' },
+    { num_risque: '13', libelle_risque_long: 'Séisme' },
+    { num_risque: '16', libelle_risque_long: 'Feu de forêt' },
+    { num_risque: '18', libelle_risque_long: 'Radon' },
+  ] }] };
+  const mk = (gasparBody) => async (url) => {
+    if (url.includes('/gaspar/risques')) return new Response(JSON.stringify(gasparBody), { status: 200 });
+    if (url.includes('/gaspar/catnat')) return new Response(JSON.stringify({ results: 37, data: [{}] }), { status: 200 });
+    return new Response(JSON.stringify({ data: [] }), { status: 200 });
+  };
+  const ok = await fetchRisques({ lat: 43.6, lon: 3.87, insee: '34172', fetchImpl: mk(gaspar) });
+  assert.equal(ok.gaspar.aantal, 5);            // vijf hoofdrisico's, onderdelen (113, 127) tellen niet apart
+  assert.equal(ok.samenvatting.aantal, 5);
+  assert.equal(ok.samenvatting.gemeente.length, ok.gaspar.risques.filter((x) => x.hoofd).length);
+  assert.equal(ok.samenvatting.volledig, true);
+  assert.equal(ok.catnat.aantal, 37);
+
+  const leeg = await fetchRisques({ lat: 48.8, lon: 2.3, insee: '75102', fetchImpl: mk({ data: [] }) });
+  assert.equal(leeg.samenvatting.aantal, null); // onbekend, nooit 0
+  assert.equal(leeg.inondation.status, 'geen_gegevens');
+  assert.equal(leeg.status, 'deels');
+
+  const stuk = await fetchRisques({ lat: 43.6, lon: 3.87, insee: '34172', fetchImpl: async () => new Response('', { status: 503 }), budgetMs: 500 });
+  assert.equal(stuk.samenvatting.aantal, null);
+
+  assert.equal(risicoSamenvatting({ gaspar: { status: 'ok', aantal: 2, risques: [{ hoofd: true, label: 'a' }, { hoofd: true, label: 'b' }] }, industriel: { status: 'time-out' }, cavites: { status: 'ok', aantal: 0 }, pollution: { status: 'ok', aantal: 0 } }).volledig, false);
+});

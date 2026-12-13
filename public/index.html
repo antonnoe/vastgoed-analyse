@@ -260,7 +260,7 @@
       </div>
       <div class="ifr-header-side">
         <span class="badge">Live</span>
-        <div style="font-size:12px;color:var(--text-muted);margin-top:6px" id="nowDate">n.v.t.</div>
+        <div style="font-size:12px;color:var(--text-muted);margin-top:6px" id="nowDate">&nbsp;</div>
       </div>
     </div>
 
@@ -270,27 +270,28 @@
         <input id="q" placeholder="Typ een adres in Frankrijk (straat, postcode, plaats)..." autocomplete="off" />
         <button class="ifr-btn" id="btnSearch">Zoek</button>
       </div>
+      <div id="zoekHint" role="status" aria-live="polite" style="margin-top:8px;font-size:13px;color:var(--text-muted)">Typ een adres en tik op Zoek. Daarna verschijnen de cijfers hieronder.</div>
       <div id="suggestions" style="margin-top:10px"></div>
 
       <div class="ifr-kpis">
         <div class="ifr-kpi">
           <div class="ifr-kpi-label">Verkopen</div>
-          <div class="ifr-kpi-value" id="kpiTx">n.v.t.</div>
+          <div class="ifr-kpi-value" id="kpiTx">–</div>
           <div class="ifr-kpi-note" id="kpiTxNote">Straal 5km, DVF</div>
         </div>
         <div class="ifr-kpi">
           <div class="ifr-kpi-label">Mediaan prijs/m²</div>
-          <div class="ifr-kpi-value" id="kpiAvgPrice">n.v.t.</div>
+          <div class="ifr-kpi-value" id="kpiAvgPrice">–</div>
           <div class="ifr-kpi-note" id="kpiAvgNote">Indicatief op basis DVF</div>
         </div>
         <div class="ifr-kpi">
           <div class="ifr-kpi-label">Risico’s</div>
-          <div class="ifr-kpi-value" id="kpiRisk">n.v.t.</div>
+          <div class="ifr-kpi-value" id="kpiRisk">–</div>
           <div class="ifr-kpi-note" id="kpiRiskNote">GéoRisques</div>
         </div>
         <div class="ifr-kpi">
           <div class="ifr-kpi-label">PLU / GPU</div>
-          <div class="ifr-kpi-value" id="kpiPLU">n.v.t.</div>
+          <div class="ifr-kpi-value" id="kpiPLU">–</div>
           <div class="ifr-kpi-note" id="kpiPLUNote">Géoportail Urbanisme</div>
         </div>
       </div>
@@ -309,7 +310,7 @@
         <div id="overzichtContent" class="ifr-card" style="margin-top:14px">
           <div class="ifr-empty">
             <div class="ifr-empty-icon">🧭</div>
-            <p>Zoek een adres om officiële data en links te tonen.</p>
+            <p>Zoek een adres om officiële data en links te zien.</p>
           </div>
         </div>
       </div>
@@ -317,7 +318,7 @@
       <div class="ifr-panel hidden" id="panel-transacties">
         <div class="ifr-card" style="margin-top:14px">
           <h2 style="margin:0 0 6px;font-size:18px">Prijzen per m² (DVF)</h2>
-          <p class="ifr-subtitle">Mediaan van verkopen binnen 5km. Losse verkopen tonen wij niet; die staan in de officiële DVF Explorer.</p>
+          <p class="ifr-subtitle">Mediaan van verkopen binnen 5km. Losse verkopen staan hier niet; die vind je in de officiële DVF Explorer.</p>
           <div id="transactiesContent"></div>
         </div>
       </div>
@@ -452,8 +453,8 @@
         <div style="display:grid;gap:8px;margin-top:8px">
           ${features.map(f => `
             <button class="ifr-btn" style="text-align:left;background:#fff;color:var(--text);border:1px solid var(--border);font-weight:600"
-              onclick='selectAddress(${JSON.stringify(f).replace(/'/g,"&#39;")})'>
-              ${f.properties.label}
+              onclick='selectAddress(${JSON.stringify(f).replace(/&/g,"&amp;").replace(/'/g,"&#39;")})'>
+              ${esc(f.properties.label)}
               <div style="font-size:12px;color:var(--text-muted);font-weight:400">INSEE: ${f.properties.citycode || 'n.v.t.'} • Score: ${Math.round((f.properties.score||0)*100)/100}</div>
             </button>
           `).join('')}
@@ -461,32 +462,74 @@
       `;
     }
 
-    const doSuggest = debounce(async () => {
+    // Elke nieuwe zoekopdracht of keuze maakt oudere (late) antwoorden ongeldig. Suggesties mogen een Zoek-opdracht nooit ongeldig maken.
+    let zoekNr = 0, sugNr = 0, sugTimer = null;
+    const doSuggest = async () => {
       const v = q.value.trim();
+      const nr = ++sugNr;
       if (v.length < 5) { suggestions.innerHTML = ''; return; }
       try{
         const features = await searchBAN(v);
+        if (nr !== sugNr) return;
         renderSuggestions(features);
       }catch(e){
-        suggestions.innerHTML = `<div style="padding:10px 0;color:var(--text-muted)">Zoeken mislukt. Probeer opnieuw.</div>`;
+        if (nr === sugNr) suggestions.innerHTML = `<div style="padding:10px 0;color:var(--text-muted)">Zoeken mislukt. Probeer het opnieuw.</div>`;
       }
-    }, 250);
+    };
 
-    q.addEventListener('input', doSuggest);
-    btnSearch.addEventListener('click', async () => {
+    const zoekHint = document.getElementById('zoekHint');
+    const hint = (t) => { zoekHint.textContent = t; };
+
+    // Beste match kiezen: alleen als hij duidelijk de beste is (hoge score en ruim boven de nummer twee).
+    function besteMatch(features) {
+      if (!features.length) return null;
+      if (features.length === 1) return features[0];
+      const a = features[0].properties.score || 0, b = features[1].properties.score || 0;
+      return a >= 0.8 && a - b >= 0.05 ? features[0] : null;
+    }
+
+    async function doZoek() {
       const v = q.value.trim();
-      if (v.length < 5) return;
-      const features = await searchBAN(v);
-      renderSuggestions(features);
-    });
+      if (v.length < 5) { hint('Typ minstens 5 tekens van een adres (straat, postcode of plaats) en tik dan op Zoek.'); return; }
+      clearTimeout(sugTimer); sugNr++; // lopende suggesties vervallen
+      hint('Zoeken...');
+      const nr = ++zoekNr;
+      let features;
+      try {
+        features = await searchBAN(v);
+      } catch (e) {
+        if (nr === zoekNr) { suggestions.innerHTML = ''; hint('Zoeken mislukt. Probeer het opnieuw.'); }
+        return;
+      }
+      if (nr !== zoekNr) return;
+      const best = besteMatch(features);
+      if (best) { hint('Beste match gekozen: ' + best.properties.label + '. Klopt dit niet, typ dan een volledig adres en tik opnieuw op Zoek.'); await window.selectAddress(best, true); }
+      else if (features.length) { renderSuggestions(features); hint('Meerdere adressen mogelijk. Kies hieronder het adres dat je bedoelt; pas dan verschijnen de cijfers.'); }
+      else { renderSuggestions(features); hint('Geen adres gevonden. Controleer de spelling of voeg de postcode of plaats toe.'); }
+    }
 
-    window.selectAddress = async function(f){
+    q.addEventListener('input', () => { clearTimeout(sugTimer); sugTimer = setTimeout(doSuggest, 250); });
+    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); doZoek(); } });
+    btnSearch.addEventListener('click', doZoek);
+
+    window.selectAddress = async function(f, auto){
+      zoekNr++; sugNr++; clearTimeout(sugTimer);
       state.location = f;
       suggestions.innerHTML = '';
       q.value = f.properties.label;
+      hint((auto ? 'Beste match gekozen: ' + f.properties.label + '. Gegevens ophalen...' : 'Gegevens ophalen voor ' + f.properties.label + '...'));
 
       await fetchAllForLocation();
+      if (state.location !== f) return; // intussen een ander adres gekozen
       renderOverzicht();
+      hint(auto ? 'Beste match gekozen: ' + f.properties.label + '. Klopt dit niet, typ dan een volledig adres en tik opnieuw op Zoek.' : 'Gegevens voor ' + f.properties.label + '.');
+      // Staat een ander tabblad open, dan ook dat bijwerken (anders blijft het leeg).
+      const actief = document.querySelector('.ifr-tab.active');
+      const tab = actief && actief.getAttribute('data-tab');
+      if (tab === 'transacties') renderTransacties();
+      if (tab === 'risicos') renderRisicos();
+      if (tab === 'kadaster') renderKadaster();
+      if (tab === 'energie') renderEnergie();
     }
 
     // =============================
@@ -495,6 +538,7 @@
     async function fetchAllForLocation(){
       const [lon, lat] = state.location.geometry.coordinates;
       const code_insee = state.location.properties.citycode;
+      const loc = state.location;
 
       ['kpiTx','kpiAvgPrice','kpiRisk','kpiPLU'].forEach(id => document.getElementById(id).textContent = '...');
 
@@ -506,7 +550,7 @@
         fetchDPE(lat, lon)
       ]);
 
-      updateKPIs();
+      if (state.location === loc) updateKPIs();
     }
 
     async function fetchDVF(lat, lon) {
@@ -562,6 +606,14 @@
     // =============================
     // KPIs
     // =============================
+    // Zelfde zin onder het KPI-getal en bovenaan het tabblad Risico’s.
+    function risicoRegel(sm) {
+      if (!sm || sm.aantal == null) return 'GéoRisques gaf geen gegevens voor deze gemeente; dat is niet hetzelfde als geen risico';
+      const n = sm.gemeente.length, m = sm.nabij.length;
+      const deel = `${n} in je gemeente (GASPAR)` + (m ? ` en ${m} in de omgeving` : '');
+      return deel + (sm.volledig ? '' : '; niet alle bronnen reageerden, het echte aantal kan hoger zijn');
+    }
+
     function updateKPIs(){
       const dvf = state.data.dvf;
       const ok = dvfOk(dvf);
@@ -582,9 +634,10 @@
 
       const r = state.data.risques;
       const rOk = r && !r.error && r.status !== 'niet_beschikbaar';
-      const present = rOk ? [r.inondation?.aanwezig, r.argiles?.aanwezig, r.industriel?.seveso, (r.cavites?.aantal || 0) > 0, (r.pollution?.aantal || 0) > 0].filter(Boolean).length : null;
-      document.getElementById('kpiRisk').textContent = !rOk ? 'n/b' : String(present);
-      document.getElementById('kpiRiskNote').textContent = !rOk ? 'Niet beschikbaar op dit moment' : (r.status === 'deels' ? 'GéoRisques, deels beschikbaar' : 'Gesignaleerde risico’s');
+      const sm = rOk ? r.samenvatting : null;
+      // Aantal onbekend (GéoRisques zweeg over de gemeente): nooit "0", maar n/b.
+      document.getElementById('kpiRisk').textContent = !sm || sm.aantal == null ? 'n/b' : String(sm.aantal) + (sm.volledig ? '' : '+');
+      document.getElementById('kpiRiskNote').textContent = !rOk ? 'Niet beschikbaar op dit moment' : risicoRegel(sm);
 
       const u = state.data.urbanisme;
       const uOk = u && !u.error && (u.status === 'ok' || u.status === 'leeg');
@@ -684,7 +737,7 @@
       const explorer = `<p style="margin-top:12px;font-size:13px">Losse verkopen bekijken? Dat kan in de <a href="https://explore.data.gouv.fr/immobilier" target="_blank" rel="noopener">officiële DVF Explorer</a> van de overheid.</p>`;
 
       if (dvf.meta.verouderd) {
-        c.innerHTML = `<div class="infoBox" style="margin-top:12px"><div class="infoIcon">i</div><div><p>De officiële bron was nu niet bereikbaar, daarom tonen we geen cijfers.</p></div></div>${dvfBron(dvf)}${explorer}`;
+        c.innerHTML = `<div class="infoBox" style="margin-top:12px"><div class="infoIcon">i</div><div><p>De officiële bron was nu niet bereikbaar, daarom staan er geen cijfers.</p></div></div>${dvfBron(dvf)}${explorer}`;
         return;
       }
 
@@ -694,7 +747,7 @@
       const statRows = [statRow('Alle woningen', st.alle), statRow('Maison', st.maison), statRow('Appartement', st.appartement)].join('');
       const heeftNietGetoond = [st.alle, st.maison, st.appartement].some((x) => x && !x.te_weinig && x.mediaan_m2 != null && x.n == null);
       const heeftTeWeinig = [st.alle, st.maison, st.appartement].some((x) => !(x && !x.te_weinig && x.mediaan_m2 != null));
-      const noten = (heeftNietGetoond ? `<p class="ifr-nb">* Het ${NIET_GETOOND}.</p>` : '') + (heeftTeWeinig ? `<p class="ifr-nb">** Te weinig verkopen: onder de ${MIN_VERKOPEN} verkopen tonen we geen cijfer, omdat het niet betrouwbaar is.</p>` : '');
+      const noten = (heeftNietGetoond ? `<p class="ifr-nb">* Het ${NIET_GETOOND}.</p>` : '') + (heeftTeWeinig ? `<p class="ifr-nb">** Te weinig verkopen: onder de ${MIN_VERKOPEN} verkopen staat er geen cijfer, omdat het niet betrouwbaar is.</p>` : '');
       const jaren = Array.isArray(dvf.meta.jaren) && dvf.meta.jaren.length ? (dvf.meta.jaren.length > 1 ? `${Math.min(...dvf.meta.jaren)} t/m ${Math.max(...dvf.meta.jaren)}` : String(dvf.meta.jaren[0])) : null;
 
       c.innerHTML = `
@@ -738,7 +791,7 @@
 
       const upDown = (st) => st === 'ok' || st === 'leeg';
       const pill = (cls, txt) => `<span class="risk-pill ${cls}">${esc(txt)}</span>`;
-      const nb = `<div style="margin-top:8px;font-size:13px;color:var(--text-muted)">Niet beschikbaar op dit moment. <a href="${rapport}" target="_blank">Géorisques-rapport</a></div>`;
+      const nb = (st) => `<div style="margin-top:8px;font-size:13px;color:var(--text-muted)">${st === 'geen_gegevens' ? 'Géorisques gaf geen gegevens voor deze gemeente; dat is niet hetzelfde als geen risico.' : 'Niet beschikbaar op dit moment.'} <a href="${rapport}" target="_blank">Géorisques-rapport</a></div>`;
 
       // Per risico: bron-status bepaalt de weergave; een ontbrekende bron wordt nooit als "geen risico" getoond.
       const card = (label, st, body, risk) => `
@@ -746,8 +799,15 @@
           <div style="display:flex;justify-content:space-between;gap:10px;align-items:center">
             <strong>${label}</strong>${upDown(st) ? risk : pill('medium', 'n/b')}
           </div>
-          ${upDown(st) ? `<div style="margin-top:8px;font-size:13px;color:var(--text-muted)">${body}</div>` : nb}
+          ${upDown(st) ? `<div style="margin-top:8px;font-size:13px;color:var(--text-muted)">${body}</div>` : nb(st)}
         </div>`;
+
+      const sm = r.samenvatting || null;
+      const lijst = (a) => a.map((x) => esc(x)).join(', ');
+      const smHtml = sm && sm.aantal != null
+        ? `<div class="infoBox" style="margin-top:12px"><div class="infoIcon">i</div><div><p><strong>Risico’s: ${sm.aantal}${sm.volledig ? '' : '+'}.</strong> ${esc(risicoRegel(sm))}.</p>
+            <p style="color:var(--text-muted)">Gemeente (GASPAR): ${sm.gemeente.length ? lijst(sm.gemeente) : 'geen'}.${sm.nabij.length ? ` In de omgeving: ${lijst(sm.nabij)}.` : ''}${r.catnat && r.catnat.aantal != null ? ` Erkende natuurrampen (CatNat): ${r.catnat.aantal} besluiten sinds 1982.` : ''}</p></div></div>`
+        : `<div class="infoBox" style="margin-top:12px"><div class="infoIcon">i</div><div><p><strong>Aantal risico’s onbekend.</strong> GéoRisques gaf geen gegevens voor deze gemeente. Dat betekent niet dat er geen risico is: bekijk het <a href="${rapport}" target="_blank" rel="noopener">Géorisques-rapport</a>.</p></div></div>`;
 
       const cards = [];
       const inon = r.inondation || {}, arg = r.argiles || {}, sei = r.seisme || {}, rad = r.radon || {};
@@ -776,6 +836,7 @@
         pol.aantal ? pill('medium', String(pol.aantal)) : pill('low', 'geen')));
 
       c.innerHTML = `
+        ${smHtml}
         ${r.status === 'deels' ? `<div class="infoBox" style="margin-top:12px"><div class="infoIcon">i</div><div><p>Niet alle risicobronnen reageerden. Waar data ontbreekt staat "Niet beschikbaar op dit moment"; dat betekent niet dat er geen risico is.</p></div></div>` : ''}
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;margin-top:12px">${cards.join('')}</div>
         <div style="margin-top:16px">
@@ -980,6 +1041,23 @@
         </div>
       `;
     }
+
+    // =============================
+    // Hoogte melden aan de pagina eromheen (infofrankrijk.com). Zonder luisteraar gebeurt er niets.
+    // =============================
+    (function () {
+      let laatste = 0;
+      function meld() {
+        try {
+          if (window.parent === window) return;
+          const h = Math.ceil(document.body.getBoundingClientRect().height);
+          if (h && h !== laatste) { laatste = h; window.parent.postMessage({ type: 'if-iframe-height', height: h }, '*'); }
+        } catch (e) { /* nooit de tool storen */ }
+      }
+      window.addEventListener('load', meld);
+      if (typeof ResizeObserver === 'function') new ResizeObserver(meld).observe(document.body);
+      meld();
+    })();
   </script>
 </body>
 </html>

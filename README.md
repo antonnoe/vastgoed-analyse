@@ -79,6 +79,14 @@ Alle routes valideren lat/lon (numeriek, binnen Frankrijk incl. DOM) en geven an
 - Terugval: faalt het officiële bestand, dan de oude Cloud Run met `meta.verouderd=true` (zonder cijfers, alleen de datum); faalt ook die, dan HTTP 502 met `meta.status="fout"`.
 - Cache: `s-maxage=86400, stale-while-revalidate=604800`; de frontend rondt lat/lon af op 3 decimalen voor een bruikbare cache-sleutel.
 
+### Risico's (Géorisques)
+- `/api/risques` geeft naast de details een `samenvatting`: `aantal` = hoofdrisico's van de gemeente uit GASPAR (codes van twee cijfers, onderdelen tellen niet apart) plus wat in de buurt is gevonden (ICPE, holtes, vervuilde bodem). KPI en tabblad Risico's gebruiken dezelfde lijst. `catnat` = aantal erkende natuurrampbesluiten.
+- GASPAR kent alleen de hele gemeente: voor arrondissementen van Parijs, Lyon en Marseille wordt de moedergemeente gevraagd (75102 wordt 75056).
+- Antwoordt GASPAR niet of leeg, dan is `samenvatting.aantal` `null` en toont het dashboard "n/b", nooit 0. Zijn niet alle bronnen bereikbaar, dan staat er een plusteken achter het aantal.
+
+### Insluiten
+Het dashboard meldt zijn hoogte aan de pagina eromheen met `postMessage({type:'if-iframe-height', height:N}, '*')` (bij laden en bij elke formaatwijziging). Zonder luisteraar gebeurt er niets.
+
 ## 🩺 /api/health
 
 Test elke bron met een vast testpunt (Marseille 43.2965, 5.3698, INSEE 13055) en geeft per bron `status` en latentie in ms, plus de DVF-dekking (`dvf_dekking.laatste_datum`).
